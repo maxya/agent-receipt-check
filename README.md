@@ -31,6 +31,22 @@ working tree and the agent cannot edit the copy `verify` reads. `verify` prints 
 criterion, writes a sealed JSON receipt under `.git/agent-receipt/receipts/`, and exits `0` for
 `VERIFIED`, `2` for `FAILED`.
 
+## CLI usage
+
+```
+agent-receipt-check lock    [--criteria <file>] [--root <dir>]
+agent-receipt-check verify  [--criteria <file>] [--base <ref>] [--claim <text>]
+                            [--out <file>] [--json] [--strict] [--root <dir>]
+agent-receipt-check receipt show [<receipt-file>] [--json]
+agent-receipt-check --help | -h
+agent-receipt-check --version | -v
+agent-receipt-check <command> --help
+```
+
+- `--criteria <file>`: criteria path, resolved relative to the current directory (default `receipt.criteria.json`). Each worktree holds a single active lock; locking another criteria file replaces the previous lock (`verify` warns with `LOCK-IGNORED` if the active lock belongs to a different path).
+- `--root <dir>`: project root for paths inside criteria (default: git top level, else current directory). Inside a git work tree, `--root` must equal the repository top level.
+- `--strict`: exit `2` (instead of `0`) when the run verdict is `UNVERIFIED`.
+
 ## The criteria file
 
 `receipt.criteria.json` (default name, resolved relative to the current directory):
@@ -60,13 +76,15 @@ criterion, writes a sealed JSON receipt under `.git/agent-receipt/receipts/`, an
 - Every criterion has an `id` matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (unique), a `type`, and an
   optional `description` (≤ 500 chars). Any other key is a validation error — the schema is strict
   on purpose, so a typo cannot silently turn a check off.
-- Paths inside criteria are relative to the project root. Absolute paths are rejected.
+- Paths inside criteria are relative to the project root. Absolute paths and `..` escapes are rejected.
+- All numbers anywhere in criteria (including inside `json.equals`) must be safe integers in v1; floating-point numbers are rejected so canonical receipt hashes match identically between JavaScript and Python.
 - Validation collects **all** errors and prints them; `lock` never stores invalid criteria.
 
 ## Criterion reference
 
-`verify` runs criteria sequentially, in file order, so a test command may rely on an earlier
-criterion's side effects.
+`verify` runs criteria sequentially, in file order: `file`, `count`, `json`, and `http` inspect live
+state at that step (so they may rely on an earlier `test` criterion's side effects), whereas `diff`
+and `receipt.head` always evaluate the pre-`verify` repository snapshot left by the agent.
 
 ### `test`
 
@@ -113,7 +131,8 @@ its own process group; a timeout (or Ctrl-C) terminates the whole group.
 ### `diff`
 
 `path` is required: an exact file, a directory prefix ending in `/` (or a directory in the working
-tree or the base tree), or a glob containing `*`, `?` or `{`. `changed` defaults to `true`.
+tree or the base tree), or a glob containing `*`, `?` or `{` (`*` matches dotfiles; `{a,b}` alternates
+literal segments such as `**/*.{ts,js}`, without wildcards inside braces). `changed` defaults to `true`.
 
 The changed set is `git diff --no-renames <base>` ∪ untracked files not ignored by in-tree
 `.gitignore` files ∪ paths the anti-hiding checks find. A directory prefix is matched with exactly
@@ -151,10 +170,11 @@ Evidence never includes header values or the body. Environment proxies are ignor
 ### `count`
 
 Exactly one mode. **Directory:** `dir` required, `glob` defaults to `**/*` and is matched against
-paths relative to `dir` (`*` counts top-level files only). Regular files only; symlinks are not
-followed; `.git` directories are skipped; 200 000 entries is the cap. **File:** `file` and `unit`
-required, where `unit` is `lines` (non-empty lines), `csv-rows` (non-empty lines minus one header,
-floor 0) or `jsonl` (non-empty lines, each must parse). Add exactly one of `min`, `max` or `exact`.
+paths relative to `dir` (`*` counts top-level files only and matches dotfiles; `{a,b}` alternates
+literal segments). Regular files only; symlinks are not followed; `.git` directories are skipped;
+200 000 entries is the cap. **File:** `file` and `unit` required, where `unit` is `lines` (non-empty
+lines), `csv-rows` (non-empty lines minus one header, floor 0) or `jsonl` (non-empty lines, each must
+parse). Add a non-negative safe integer range (`min`, `max`, or `exact`).
 
 | Situation | Verdict |
 |---|---|
@@ -168,9 +188,10 @@ floor 0) or `jsonl` (non-empty lines, each must parse). Add exactly one of `min`
 ### `json`
 
 `file` and `pointer` are required (`""` means the whole document; RFC 6901, `~0`/`~1` escapes).
-Add exactly one assertion: `equals` (any JSON value; key order does not matter), `exists` (bool),
-`is` (`string`, `number`, `integer`, `boolean`, `null`, `array`, `object`), or a numeric range
-`min`/`max`/`exact` (applies to a number, or to the length of an array or string).
+Add exactly one assertion: `equals` (any JSON value containing only safe integers; key order does
+not matter), `exists` (bool), `is` (`string`, `number`, `integer`, `boolean`, `null`, `array`,
+`object`), or a non-negative safe integer range `min`/`max`/`exact` (applies to a number, or to the
+length of an array or string).
 
 | Situation | Verdict |
 |---|---|
@@ -238,7 +259,9 @@ receipt sha256 1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809
 The receipt is JSON with the tool version, claim, base, `HEAD`, criteria digest, one entry per
 criterion (spec, verdict, evidence, reason, duration), the run verdict and summary, findings, and a
 `sha256` seal. `--json` prints exactly the receipt; `--out <file>` writes it elsewhere.
-`receipt show <file>` re-verifies the seal and prints `SEAL OK` or `SEAL BROKEN` (exit `2`).
+`receipt show [<file>] [--json]` re-verifies the seal (defaulting to the latest receipt in the
+repository when `<file>` is omitted) and prints `SEAL OK` or `SEAL BROKEN` (exit `2`), or
+`{ "sealValid", "expected", "actual", "receipt" }` with `--json`.
 
 Re-check the seal without this tool:
 
@@ -257,6 +280,8 @@ in full so you can quote it somewhere the agent cannot reach.
 | `0` | `verify`: VERIFIED, or UNVERIFIED without `--strict`. `lock`: written. `receipt show`: seal valid. `--help` / `--version`. |
 | `1` | Usage or config error: bad flag, criteria missing/unparseable/invalid, unknown `--base`, criteria absent from `--base`, corrupt lock, unreadable receipt, not a receipt, failed receipt write. |
 | `2` | `verify`: FAILED, or UNVERIFIED with `--strict`. `receipt show`: seal broken. |
+
+Set `AGENT_RECEIPT_DEBUG=1` to include a stack trace on `stderr` when an unexpected internal error occurs.
 
 ## Security & privacy
 
@@ -302,6 +327,18 @@ Use the **Caught a false "done"** template:
 <https://github.com/maxya/agent-receipt-check/issues/new/choose>. Say which agent, what it claimed,
 and which criterion type caught it. Paste the FAIL line only — **no secrets, tokens, or private
 paths**.
+
+## Development
+
+Requires Node.js >= 22 (developed on Node 26; see `.node-version`).
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm run build
+npm pack --dry-run
+```
 
 ## License
 

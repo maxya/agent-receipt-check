@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { execFile, spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -64,7 +65,7 @@ export interface RunCommandResult {
   durationMs: number;
 }
 
-let activePid: number | null = null;
+let activeChild: ChildProcess | null = null;
 
 function killTree(pid: number, signal: NodeJS.Signals): void {
   try {
@@ -79,13 +80,37 @@ function killTree(pid: number, signal: NodeJS.Signals): void {
 }
 
 /**
- * Install SIGINT/SIGTERM handlers that kill the active child's process group before
- * exiting, so Ctrl-C never orphans a detached test command (§4.6.1).
+ * Install SIGINT/SIGTERM handlers that terminate and reap the active child's process group
+ * (escalating to SIGKILL after 500ms) before exiting, leaving no zombie or orphan (§4.6.1).
  */
 export function installChildSignalHandlers(): () => void {
+  let exiting = false;
   const handler = (signal: NodeJS.Signals): void => {
-    if (activePid !== null) killTree(activePid, 'SIGTERM');
-    process.exit(signal === 'SIGINT' ? 130 : 143);
+    if (exiting) return;
+    exiting = true;
+    const exitCode = signal === 'SIGINT' ? 130 : 143;
+    const child = activeChild;
+    const pid = child?.pid;
+    if (
+      child === null ||
+      typeof pid !== 'number' ||
+      child.exitCode !== null ||
+      child.signalCode !== null
+    ) {
+      process.exit(exitCode);
+    }
+    killTree(pid, 'SIGTERM');
+    const forceTimer = setTimeout(() => {
+      killTree(pid, 'SIGKILL');
+    }, 500);
+    const hardExit = setTimeout(() => {
+      process.exit(exitCode);
+    }, 1200);
+    child.once('close', () => {
+      clearTimeout(forceTimer);
+      clearTimeout(hardExit);
+      process.exit(exitCode);
+    });
   };
   process.on('SIGINT', handler);
   process.on('SIGTERM', handler);
@@ -107,6 +132,8 @@ export function runCommand(command: string, opts: RunCommandOptions): Promise<Ru
 
     let stdout = '';
     let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let stdoutTruncated = false;
     let stderrTruncated = false;
     let timedOut = false;
@@ -125,27 +152,34 @@ export function runCommand(command: string, opts: RunCommandOptions): Promise<Ru
       windowsHide: true,
     });
 
-    activePid = typeof child.pid === 'number' ? child.pid : null;
+    activeChild = child;
 
-    const append = (chunk: string, stream: 'stdout' | 'stderr'): void => {
-      const current = stream === 'stdout' ? stdout : stderr;
-      const remaining = CAPTURE_LIMIT - current.length;
+    const appendBuf = (buf: Buffer, stream: 'stdout' | 'stderr'): void => {
+      const currentBytes = stream === 'stdout' ? stdoutBytes : stderrBytes;
+      const remaining = CAPTURE_LIMIT - currentBytes;
       if (remaining <= 0) {
-        if (stream === 'stdout') stdoutTruncated = true;
-        else stderrTruncated = true;
+        if (buf.length > 0) {
+          if (stream === 'stdout') stdoutTruncated = true;
+          else stderrTruncated = true;
+        }
         return;
       }
-      const piece = chunk.length > remaining ? chunk.slice(0, remaining) : chunk;
-      if (chunk.length > remaining) {
+      const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+      if (buf.length > remaining) {
         if (stream === 'stdout') stdoutTruncated = true;
         else stderrTruncated = true;
       }
-      if (stream === 'stdout') stdout += piece;
-      else stderr += piece;
+      if (stream === 'stdout') {
+        stdoutBytes += slice.length;
+        stdout += stdoutDecoder.write(slice);
+      } else {
+        stderrBytes += slice.length;
+        stderr += stderrDecoder.write(slice);
+      }
     };
 
-    child.stdout?.on('data', (buf: Buffer) => append(stdoutDecoder.write(buf), 'stdout'));
-    child.stderr?.on('data', (buf: Buffer) => append(stderrDecoder.write(buf), 'stderr'));
+    child.stdout?.on('data', (buf: Buffer) => appendBuf(buf, 'stdout'));
+    child.stderr?.on('data', (buf: Buffer) => appendBuf(buf, 'stderr'));
 
     const timer = setTimeout(() => {
       timedOut = true;
@@ -163,9 +197,9 @@ export function runCommand(command: string, opts: RunCommandOptions): Promise<Ru
       settled = true;
       clearTimeout(timer);
       if (escalation) clearTimeout(escalation);
-      append(stdoutDecoder.end(), 'stdout');
-      append(stderrDecoder.end(), 'stderr');
-      if (activePid === (typeof child.pid === 'number' ? child.pid : null)) activePid = null;
+      if (!stdoutTruncated) stdout += stdoutDecoder.end();
+      if (!stderrTruncated) stderr += stderrDecoder.end();
+      if (activeChild === child) activeChild = null;
       resolve({
         code,
         signal,

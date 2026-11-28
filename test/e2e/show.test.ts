@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { seal } from '../../src/canonical.js';
 import { TOOL, VERSION } from '../../src/version.js';
 import { runCli } from '../helpers/cli.js';
-import { makeTempDir } from '../helpers/repo.js';
+import { makeTempDir, makeTempRepo } from '../helpers/repo.js';
 
 function makeReceipt(): Record<string, unknown> {
   return seal({
@@ -194,5 +194,35 @@ test('--json on a broken seal reports both hashes and exits 2', async () => {
     assert.notEqual(body.expected, body.actual);
   } finally {
     dir.cleanup();
+  }
+});
+
+test('receipt show with no file argument inspects the latest receipt (or exits 1 when none exist)', async () => {
+  const repo = await makeTempRepo();
+  try {
+    repo.write('x.txt', 'x');
+    repo.commitAll('base');
+
+    const empty = await runCli(['receipt', 'show'], { cwd: repo.dir, env: repo.env });
+    assert.equal(empty.code, 1);
+    assert.match(empty.stderr, /no receipts found/);
+
+    repo.write(
+      'receipt.criteria.json',
+      JSON.stringify({ version: 1, criteria: [{ id: 'x', type: 'file', path: 'x.txt' }] }),
+    );
+    await runCli(['lock'], { cwd: repo.dir, env: repo.env });
+    const verified = await runCli(['verify'], { cwd: repo.dir, env: repo.env });
+    assert.equal(verified.code, 0, verified.stderr);
+
+    const latest = await runCli(['receipt', 'show'], { cwd: repo.dir, env: repo.env });
+    assert.equal(latest.code, 0, latest.stderr);
+    assert.match(latest.stdout, /^SEAL OK — receipt sha256 [0-9a-f]{64} matches its contents$/m);
+
+    const dashFile = await runCli(['receipt', 'show', '--', '-h'], { cwd: repo.dir, env: repo.env });
+    assert.equal(dashFile.code, 1);
+    assert.match(dashFile.stderr, /could not read receipt/);
+  } finally {
+    repo.cleanup();
   }
 });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { computeChangedSet, lsTreeType } from '../../src/git.js';
+import { computeChangedSet, headInfo, lsTreeType } from '../../src/git.js';
 import { makeTempRepo } from '../helpers/repo.js';
 
 test('the changed set covers committed, staged, unstaged, untracked and deleted paths', async () => {
@@ -80,7 +80,7 @@ test('assume-unchanged edits are detected directly and reported as hiding', asyn
   }
 });
 
-test('a file added to .git/info/exclude is still in the changed set', async () => {
+test('a file added to .git/info/exclude is still in the changed set and marks head dirty', async () => {
   const repo = await makeTempRepo();
   try {
     repo.write('x.txt', 'x');
@@ -91,6 +91,8 @@ test('a file added to .git/info/exclude is still in the changed set', async () =
     assert.equal(repo.git(['status', '--porcelain']).trim(), '');
     const result = await computeChangedSet(repo.dir, base);
     assert.ok(result.paths.has('hidden.txt'));
+    const head = await headInfo(repo.dir);
+    assert.equal(head?.dirty, true);
   } finally {
     repo.cleanup();
   }

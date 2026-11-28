@@ -6,6 +6,7 @@ import {
   isSecretEnvName,
   redact,
   redactUrl,
+  scrubPaths,
   stripAnsi,
 } from '../../src/redact.js';
 
@@ -139,10 +140,38 @@ test('excerpt keeps the head or the tail, by code point', () => {
   assert.equal(Array.from(excerpt('😀😀😀😀', 2, 'head')).length, 3);
 });
 
-test('redactUrl drops userinfo and sensitive query values', () => {
+test('redactUrl drops userinfo, sensitive query values, and known env secrets (raw or encoded)', () => {
   assert.equal(
     redactUrl('http://user:pass1234@127.0.0.1:8080/x?token=abc12345&x=1'),
     'http://127.0.0.1:8080/x?token=[REDACTED]&x=1',
+  );
+  const secrets = [{ name: 'HOOK_SECRET', value: 's3cr3t/val+123' }];
+  const out = redactUrl(
+    'http://127.0.0.1:8080/services/s3cr3t/val+123?token=abc&id=s3cr3t/val+123',
+    secrets,
+  );
+  assert.equal(out.includes('s3cr3t'), false, out);
+  assert.equal(out.includes('val%2B123'), false, out);
+  assert.match(out, /\[REDACTED:env:HOOK_SECRET\]/);
+});
+
+test('scrubPaths replaces POSIX and Windows backslash, forward-slash, and file:// forms', () => {
+  const posix = scrubPaths(
+    'at /work/repo/src/a.ts and file:///work/repo/src/a.ts in /home/dev/.cfg',
+    '/work/repo',
+    { home: '/home/dev', platform: 'linux' },
+  );
+  assert.equal(posix, 'at <root>/src/a.ts and <root>/src/a.ts in ~/.cfg');
+
+  const win = scrubPaths(
+    'at C:\\Users\\Alice\\proj\\a.ts and C:/Users/Alice/proj/b.ts and c:/users/alice/proj/c.ts and file:///C:/Users/Alice/proj/d.ts and C:/Users/Alice/.npmrc',
+    'C:\\Users\\Alice\\proj',
+    { home: 'C:\\Users\\Alice', platform: 'win32' },
+  );
+  assert.equal(win.includes('Alice'), false, win);
+  assert.equal(
+    win,
+    'at <root>\\a.ts and <root>/b.ts and <root>/c.ts and <root>/d.ts and ~/.npmrc',
   );
 });
 

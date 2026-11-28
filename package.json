@@ -11,6 +11,7 @@
     "build:test": "tsc -p tsconfig.test.json",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "test": "npm run build:test && node --import ./.test-build/test/helpers/net-guard.js --test \".test-build/test/**/*.test.js\"",
+    "test:coverage": "npm run build:test && node --import ./.test-build/test/helpers/net-guard.js --test --experimental-test-coverage --test-coverage-exclude=\".test-build/test/**\" \".test-build/test/**/*.test.js\"",
     "clean": "node -e \"for (const d of ['dist','.test-build']) require('node:fs').rmSync(d,{recursive:true,force:true})\"",
     "prepublishOnly": "npm run clean && npm run build && npm test"
   },

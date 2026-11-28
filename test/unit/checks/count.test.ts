@@ -193,3 +193,30 @@ test('count file: a missing file counts 0 and passes an exact-0 range', async ()
     dir.cleanup();
   }
 });
+
+test('count: UNVERIFIED when dir or file symlink escapes root', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('symlink creation needs privileges on Windows');
+    return;
+  }
+  const temp = await makeTempDir();
+  try {
+    const root = path.join(temp.dir, 'root');
+    const outer = path.join(temp.dir, 'outer');
+    fs.mkdirSync(root);
+    fs.mkdirSync(outer);
+    fs.writeFileSync(path.join(outer, 'rows.txt'), 'a\nb\n');
+    fs.symlinkSync(outer, path.join(root, 'linked-dir'));
+    fs.symlinkSync(path.join(outer, 'rows.txt'), path.join(root, 'linked-rows.txt'));
+
+    const d = await dirCheck({ dir: 'linked-dir', min: 1 }, root);
+    assert.equal(d.verdict, 'UNVERIFIED');
+    assert.equal(d.reason, 'symlink points outside root');
+
+    const f = await fileCheck({ file: 'linked-rows.txt', unit: 'lines', min: 1 }, root);
+    assert.equal(f.verdict, 'UNVERIFIED');
+    assert.equal(f.reason, 'symlink points outside root');
+  } finally {
+    temp.cleanup();
+  }
+});

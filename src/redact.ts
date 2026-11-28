@@ -82,8 +82,8 @@ export function redact(text: string, secrets: SecretRef[] = []): string {
 
 const SENSITIVE_QUERY_PARAM = /(token|key|secret|sig|signature|password|auth|code|session)/i;
 
-/** Drop URL userinfo and redact sensitive query values, then apply the pattern redactor. */
-export function redactUrl(raw: string): string {
+/** Drop URL userinfo, redact sensitive query values, and mask known secrets (raw or URL-encoded). */
+export function redactUrl(raw: string, secrets: SecretRef[] = []): string {
   try {
     const url = new URL(raw);
     url.username = '';
@@ -91,9 +91,32 @@ export function redactUrl(raw: string): string {
     for (const key of [...url.searchParams.keys()]) {
       if (SENSITIVE_QUERY_PARAM.test(key)) url.searchParams.set(key, 'REDACTED');
     }
-    return redact(url.toString(), []);
+    let serialized = url.toString();
+    for (const secret of secrets) {
+      if (secret.value.length === 0) continue;
+      const marker = `[REDACTED:env:${secret.name}]`;
+      serialized = serialized.split(secret.value).join(marker);
+      const pct = encodeURIComponent(secret.value);
+      if (pct.length > 0 && pct !== secret.value) {
+        serialized = serialized.split(pct).join(marker);
+      }
+      const formEncoded = new URLSearchParams({ v: secret.value }).toString().slice(2);
+      if (formEncoded.length > 0 && formEncoded !== secret.value && formEncoded !== pct) {
+        serialized = serialized.split(formEncoded).join(marker);
+      }
+      const rawQueryRoundTrip = new URLSearchParams(`v=${secret.value}`).toString().slice(2);
+      if (
+        rawQueryRoundTrip.length > 0 &&
+        rawQueryRoundTrip !== secret.value &&
+        rawQueryRoundTrip !== pct &&
+        rawQueryRoundTrip !== formEncoded
+      ) {
+        serialized = serialized.split(rawQueryRoundTrip).join(marker);
+      }
+    }
+    return redact(serialized, secrets);
   } catch {
-    return redact(raw, []);
+    return redact(raw, secrets);
   }
 }
 
@@ -114,30 +137,64 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export interface ScrubPathsOptions {
+  home?: string;
+  platform?: NodeJS.Platform;
+}
+
+function toFileUrlForm(p: string, platform: NodeJS.Platform): string | null {
+  if (platform === 'win32' && /^[A-Za-z]:[\\/]/.test(p)) {
+    const norm = p.replace(/\\/g, '/').replace(/\/+$/, '');
+    return `file:///${encodeURI(norm)}`;
+  }
+  try {
+    return pathToFileURL(p).href.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+function collectPathForms(
+  base: string,
+  platform: NodeJS.Platform,
+  resolveReal: boolean,
+): Set<string> {
+  const forms = new Set<string>();
+  const trimmed = base.length > 3 ? base.replace(/[\\/]+$/, '') : base;
+  if (trimmed.length <= 1) return forms;
+  forms.add(trimmed);
+  if (resolveReal) {
+    try {
+      const real = fs.realpathSync(trimmed);
+      if (real.length > 1) forms.add(real);
+    } catch {
+      // path may not exist in a unit test
+    }
+  }
+  const initial = [...forms];
+  for (const form of initial) {
+    if (platform === 'win32' || form.includes('\\')) {
+      forms.add(form.replace(/\\/g, '/'));
+    }
+    const url = toFileUrlForm(form, platform);
+    if (url !== null) forms.add(url);
+  }
+  return forms;
+}
+
 /**
- * Replace the project root (logical, real and file-URL forms) with `<root>`, and the home
+ * Replace the project root (logical, real, slash and file-URL forms) with `<root>`, and the home
  * directory with `~`. Longest strings first so a nested path wins (§4.10 step 4).
  */
-export function scrubPaths(text: string, root: string): string {
-  const rootForms = new Set<string>();
-  if (root.length > 1) rootForms.add(root);
-  try {
-    const real = fs.realpathSync(root);
-    if (real.length > 1) rootForms.add(real);
-  } catch {
-    // root may not exist in a unit test
-  }
-  for (const form of [...rootForms]) {
-    const url = pathToFileURL(form).href;
-    rootForms.add(url);
-  }
+export function scrubPaths(text: string, root: string, opts: ScrubPathsOptions = {}): string {
+  const platform = opts.platform ?? process.platform;
+  const isDefaultEnv = opts.platform === undefined && opts.home === undefined;
+  const rootForms = collectPathForms(root, platform, isDefaultEnv);
 
-  const homeForms = new Set<string>();
+  let homeForms = new Set<string>();
   try {
-    const home = os.homedir();
-    if (home.length > 1) homeForms.add(home);
-    const realHome = fs.realpathSync(home);
-    if (realHome.length > 1) homeForms.add(realHome);
+    const home = opts.home ?? os.homedir();
+    homeForms = collectPathForms(home, platform, isDefaultEnv);
   } catch {
     // ignore
   }
@@ -149,10 +206,9 @@ export function scrubPaths(text: string, root: string): string {
 
   let out = text;
   for (const [needle, replacement] of pairs) {
-    if (out.includes(needle) === false && process.platform !== 'win32') continue;
-    if (process.platform === 'win32') {
-      out = out.replace(new RegExp(escapeRegExp(needle), 'gi'), replacement);
-    } else {
+    if (platform === 'win32') {
+      out = out.replace(new RegExp(escapeRegExp(needle), 'gi'), () => replacement);
+    } else if (out.includes(needle)) {
       out = out.split(needle).join(replacement);
     }
   }

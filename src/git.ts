@@ -82,7 +82,14 @@ export async function headInfo(root: string): Promise<HeadInfo | null> {
   if (!(await isRepo(root))) return null;
   const sha = await revParseCommit(root, 'HEAD');
   const status = await git(['status', '--porcelain', '-z'], { cwd: root });
-  return { sha, dirty: status.code === 0 && status.stdout.length > 0 };
+  const others = await git(
+    ['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z'],
+    { cwd: root },
+  );
+  const dirty =
+    (status.code === 0 && status.stdout.length > 0) ||
+    (others.code === 0 && others.stdout.length > 0);
+  return { sha, dirty };
 }
 
 export interface RawChangedSet {

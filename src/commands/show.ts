@@ -1,15 +1,43 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import type { ShowOptions } from '../args.js';
+import { CliError } from '../errors.js';
 import { loadReceipt, renderShow, showJson } from '../receipt/show.js';
+import { receiptDirectory } from '../receipt/write.js';
+import { resolveRoot } from '../root.js';
 
-export async function runShow(opts: ShowOptions): Promise<number> {
-  const result = await loadReceipt(opts.file);
+async function resolveLatestReceipt(cwd: string): Promise<string> {
+  const root = await resolveRoot(cwd, null);
+  const dir = await receiptDirectory(root);
+  let entries: string[];
+  try {
+    entries = await fs.readdir(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new CliError('no receipts found; pass a <receipt-file> or run verify first');
+    }
+    throw err;
+  }
+  const latest = entries
+    .filter((name) => name.endsWith('.json') && !name.endsWith('.tmp'))
+    .sort()
+    .at(-1);
+  if (latest === undefined) {
+    throw new CliError('no receipts found; pass a <receipt-file> or run verify first');
+  }
+  return path.join(dir, latest);
+}
+
+export async function runShow(opts: ShowOptions, cwd: string = process.cwd()): Promise<number> {
+  const file = opts.file ?? (await resolveLatestReceipt(cwd));
+  const result = await loadReceipt(file);
 
   if (result.kind === 'unreadable') {
     process.stderr.write(`error: could not read receipt: ${result.code}\n`);
     return 1;
   }
   if (result.kind === 'not-a-receipt') {
-    process.stderr.write(`error: not a receipt: ${opts.file}\n`);
+    process.stderr.write(`error: not a receipt: ${file}\n`);
     return 1;
   }
 

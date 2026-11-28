@@ -165,6 +165,11 @@ export async function runVerify(opts: VerifyOptions, cwd: string): Promise<numbe
 
   const secrets = dedupeSecrets([...collectEnvSecrets(process.env), ...headerSecrets(criteria)]);
   const base: BaseInfo = loaded.base;
+  const info = await headInfo(root);
+  const head =
+    info === null
+      ? null
+      : { sha: info.sha, dirty: info.dirty || hiding.length > 0 };
 
   const ctx = {
     root,
@@ -185,11 +190,6 @@ export async function runVerify(opts: VerifyOptions, cwd: string): Promise<numbe
   }
 
   const now = new Date();
-  const info = await headInfo(root);
-  const head =
-    info === null
-      ? null
-      : { sha: info.sha, dirty: info.dirty || hiding.length > 0 };
 
   const receipt = buildReceipt({
     createdAt: now,

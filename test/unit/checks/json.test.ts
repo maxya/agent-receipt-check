@@ -150,3 +150,31 @@ test('resolvePointer handles arrays and rejects non-index tokens', () => {
   assert.equal(resolvePointer(doc, '/rows/-').found, false);
   assert.equal(resolvePointer(doc, '').found, true);
 });
+
+test('json: UNVERIFIED when file or parent symlink escapes root', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('symlink creation needs privileges on Windows');
+    return;
+  }
+  const temp = await makeTempDir();
+  try {
+    const root = path.join(temp.dir, 'root');
+    const outer = path.join(temp.dir, 'outer');
+    fs.mkdirSync(root);
+    fs.mkdirSync(outer);
+    fs.writeFileSync(path.join(outer, 'secret.json'), '{"secret":"outside-42"}');
+    fs.symlinkSync(path.join(outer, 'secret.json'), path.join(root, 'link.json'));
+    fs.symlinkSync(outer, path.join(root, 'sub'));
+
+    const leaf = await criterion({ file: 'link.json', pointer: '/secret', equals: 'nope' }, root);
+    assert.equal(leaf.verdict, 'UNVERIFIED');
+    assert.equal(leaf.reason, 'symlink points outside root');
+    assert.ok(!leaf.reason.includes('outside-42'));
+
+    const parent = await criterion({ file: 'sub/secret.json', pointer: '/secret', exists: true }, root);
+    assert.equal(parent.verdict, 'UNVERIFIED');
+    assert.equal(parent.reason, 'symlink points outside root');
+  } finally {
+    temp.cleanup();
+  }
+});

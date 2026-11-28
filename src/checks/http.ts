@@ -103,15 +103,17 @@ export async function runHttpCheck(c: HttpCriterion, ctx: CheckContext): Promise
           const status = res.statusCode ?? 0;
           let body = '';
           let bytes = 0;
+          let capturedBytes = 0;
           let truncated = false;
           let bodyDone = false;
           const decoder = new StringDecoder('utf8');
+          const safeUrl = redactUrl(c.url, secrets);
 
           const evaluate = (text: string): void => {
             if (!statusOk()) {
               done(
                 'FAIL',
-                `GET ${redactUrl(c.url)} → ${status} in ${Date.now() - started}ms; ${bytes} bytes`,
+                `GET ${safeUrl} → ${status} in ${Date.now() - started}ms; ${bytes} bytes`,
                 `expected ${expectedText}, got ${status}`,
               );
               return;
@@ -121,7 +123,7 @@ export async function runHttpCheck(c: HttpCriterion, ctx: CheckContext): Promise
               if (!bodyText.includes(needle)) {
                 done(
                   truncated ? 'UNVERIFIED' : 'FAIL',
-                  `GET ${redactUrl(c.url)} → ${status} in ${Date.now() - started}ms; ${bytes} bytes`,
+                  `GET ${safeUrl} → ${status} in ${Date.now() - started}ms; ${bytes} bytes`,
                   `body lacks "${needle}"`,
                 );
                 return;
@@ -131,7 +133,7 @@ export async function runHttpCheck(c: HttpCriterion, ctx: CheckContext): Promise
               if (bodyText.includes(needle)) {
                 done(
                   'FAIL',
-                  `GET ${redactUrl(c.url)} → ${status} in ${Date.now() - started}ms; ${bytes} bytes`,
+                  `GET ${safeUrl} → ${status} in ${Date.now() - started}ms; ${bytes} bytes`,
                   `body contains "${needle}"`,
                 );
                 return;
@@ -142,7 +144,7 @@ export async function runHttpCheck(c: HttpCriterion, ctx: CheckContext): Promise
               if (!re.test(bodyText)) {
                 done(
                   'FAIL',
-                  `GET ${redactUrl(c.url)} → ${status} in ${Date.now() - started}ms; ${bytes} bytes`,
+                  `GET ${safeUrl} → ${status} in ${Date.now() - started}ms; ${bytes} bytes`,
                   `body does not match /${c.expect.bodyMatches}/`,
                 );
                 return;
@@ -150,8 +152,8 @@ export async function runHttpCheck(c: HttpCriterion, ctx: CheckContext): Promise
             }
             done(
               'PASS',
-              `GET ${redactUrl(c.url)} → ${status} in ${Date.now() - started}ms; ${bytes} bytes`,
-              `GET ${redactUrl(c.url)} → ${status} (${Date.now() - started}ms)`,
+              `GET ${safeUrl} → ${status} in ${Date.now() - started}ms; ${bytes} bytes`,
+              `GET ${safeUrl} → ${status} (${Date.now() - started}ms)`,
             );
           };
 
@@ -163,16 +165,19 @@ export async function runHttpCheck(c: HttpCriterion, ctx: CheckContext): Promise
           const complete = (): void => {
             if (bodyDone) return;
             bodyDone = true;
+            if (!truncated) body += decoder.end();
             evaluate(body);
           };
 
           res.on('data', (chunk: Buffer) => {
             bytes += chunk.length;
-            if (body.length < BODY_LIMIT) {
-              const remaining = BODY_LIMIT - body.length;
-              body += decoder.write(chunk.subarray(0, remaining));
+            if (capturedBytes < BODY_LIMIT) {
+              const remaining = BODY_LIMIT - capturedBytes;
+              const slice = chunk.subarray(0, remaining);
+              capturedBytes += slice.length;
+              body += decoder.write(slice);
               if (chunk.length > remaining) truncated = true;
-            } else {
+            } else if (chunk.length > 0) {
               truncated = true;
             }
             if (truncated && !bodyDone) {
@@ -182,9 +187,12 @@ export async function runHttpCheck(c: HttpCriterion, ctx: CheckContext): Promise
           });
           res.on('end', complete);
           res.on('error', (err) => {
-            if (!statusOk()) {
-              done('UNVERIFIED', '', mapError(err, timeoutMs));
-            }
+            if (bodyDone) return;
+            done('UNVERIFIED', '', mapError(err, timeoutMs));
+          });
+          res.on('close', () => {
+            if (bodyDone) return;
+            done('UNVERIFIED', '', 'connection reset');
           });
         },
       );
@@ -194,10 +202,14 @@ export async function runHttpCheck(c: HttpCriterion, ctx: CheckContext): Promise
     }
 
     deadline = setTimeout(() => {
+      done('UNVERIFIED', '', mapError(new Error('deadline'), timeoutMs));
       request.destroy(new Error('deadline'));
     }, timeoutMs);
 
-    request.on('timeout', () => request.destroy(new Error('timeout')));
+    request.on('timeout', () => {
+      done('UNVERIFIED', '', mapError(new Error('timeout'), timeoutMs));
+      request.destroy(new Error('timeout'));
+    });
     request.on('error', (err) => done('UNVERIFIED', '', mapError(err, timeoutMs)));
     request.end();
   });

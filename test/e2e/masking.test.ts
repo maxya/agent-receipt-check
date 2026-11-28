@@ -49,7 +49,7 @@ test('secrets never reach stdout, stderr, the receipt, or receipt show', async (
         {
           id: 'url-auth',
           type: 'http',
-          url: `http://user:${URL_PASSWORD}@127.0.0.1:${stub.port}/x?token=${URL_QUERY}`,
+          url: `http://user:${URL_PASSWORD}@127.0.0.1:${stub.port}/hook/${ENV_SECRET}?token=${URL_QUERY}&id=${ENV_SECRET}`,
           expect: { status: 200 },
         },
       ],

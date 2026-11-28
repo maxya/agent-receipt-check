@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { canonicalize, seal, sha256Hex, verifySeal } from '../canonical.js';
+import { seal, sha256Hex, verifySeal } from '../canonical.js';
 import { gitPath } from '../git.js';
 import { TOOL } from '../version.js';
 
@@ -42,7 +42,9 @@ export async function writeLock(root: string, input: WriteLockInput): Promise<st
   };
   const locked = seal(raw as unknown as Record<string, unknown>) as unknown as LockData;
   await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, `${JSON.stringify(locked, null, 2)}\n`, 'utf8');
+  const tmp = `${file}.tmp`;
+  await fs.writeFile(tmp, `${JSON.stringify(locked, null, 2)}\n`, 'utf8');
+  await fs.rename(tmp, file);
   return file;
 }
 
@@ -96,11 +98,4 @@ export async function readLock(root: string): Promise<ReadLockResult> {
     return { ok: false, missing: false, path: file };
   }
   return { ok: true, lock: obj as unknown as LockData, path: file };
-}
-
-/** Exposed for tests: canonical seal of a lock object (no round-trip surprises). */
-export function lockCanonical(lock: Record<string, unknown>): string {
-  const clean = { ...lock };
-  delete clean.sha256;
-  return canonicalize(clean);
 }

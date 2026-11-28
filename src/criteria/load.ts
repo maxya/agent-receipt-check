@@ -151,7 +151,7 @@ export async function resolveCriteria(opts: LoadOptions): Promise<LoadedCriteria
       ignoredLockPath = read.lock.criteriaPath;
       findings.push({
         id: 'LOCK-IGNORED',
-        severity: 'info',
+        severity: 'warn',
         message: `a lock exists for ${ignoredLockPath}, not ${criteriaPath}; it was ignored`,
       });
     }

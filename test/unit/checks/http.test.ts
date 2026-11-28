@@ -90,7 +90,7 @@ test('http: a closed port is UNVERIFIED (connection refused)', async () => {
   }
 });
 
-test('http: a trickling server still hits the total deadline', async () => {
+test('http: a pre-header hang hits the total deadline', async () => {
   const dir = await makeTempDir();
   const stub = await startStub(() => {
     // never respond
@@ -99,6 +99,68 @@ test('http: a trickling server still hits the total deadline', async () => {
     const r = await run({ url: stub.url, timeoutMs: 200 }, dir.dir);
     assert.equal(r.verdict, 'UNVERIFIED');
     assert.equal(r.reason, 'timed out after 0.2s');
+  } finally {
+    await stub.close();
+    dir.cleanup();
+  }
+});
+
+test('http: a trickling 200 response body still hits the total deadline', async () => {
+  const dir = await makeTempDir();
+  const stub = await startStub((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.write('partial ');
+    // never finish body
+  });
+  try {
+    const r = await run(
+      { url: stub.url, timeoutMs: 200, expect: { status: 200, bodyContains: 'complete' } },
+      dir.dir,
+    );
+    assert.equal(r.verdict, 'UNVERIFIED');
+    assert.equal(r.reason, 'timed out after 0.2s');
+  } finally {
+    await stub.close();
+    dir.cleanup();
+  }
+});
+
+test('http: a mid-body socket reset after 200 headers settles as UNVERIFIED', async () => {
+  const dir = await makeTempDir();
+  const stub = await startStub((req, res) => {
+    res.writeHead(200, { 'content-length': '100' });
+    res.write('12345');
+    setTimeout(() => req.socket.destroy(), 20);
+  });
+  try {
+    const raced = await Promise.race([
+      run({ url: stub.url, timeoutMs: 500 }, dir.dir),
+      new Promise<'HUNG'>((resolve) => setTimeout(() => resolve('HUNG'), 1000)),
+    ]);
+    assert.notEqual(raced, 'HUNG', 'runHttpCheck hung on mid-body socket reset');
+    if (raced !== 'HUNG') {
+      assert.equal(raced.verdict, 'UNVERIFIED');
+    }
+  } finally {
+    await stub.close();
+    dir.cleanup();
+  }
+});
+
+test('http: 1 MiB body cap counts bytes (not UTF-16 units) on multibyte UTF-8', async () => {
+  const dir = await makeTempDir();
+  const payload = 'あ'.repeat(400_000); // 1,200,000 UTF-8 bytes (> 1 MiB), 400,000 UTF-16 units
+  const stub = await startStub((_req, res) => {
+    res.statusCode = 200;
+    res.end(payload);
+  });
+  try {
+    const r = await run(
+      { url: stub.url, expect: { status: 200, bodyContains: 'missing-needle' } },
+      dir.dir,
+    );
+    assert.equal(r.verdict, 'UNVERIFIED');
+    assert.equal(r.reason, 'body lacks "missing-needle"');
   } finally {
     await stub.close();
     dir.cleanup();

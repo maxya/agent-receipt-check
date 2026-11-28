@@ -48,8 +48,112 @@ export function safeRealpath(root: string, abs: string): RealpathResult {
   }
 }
 
-/** True when `abs` is inside `root` (realpaths compared). */
-export function isInside(root: string, abs: string): boolean {
-  const result = safeRealpath(root, abs);
-  return result.ok;
+/** True when `abs` resolves inside `root` without escaping via any symlink segment. */
+function resolvePossiblyDangling(
+  target: string,
+): { ok: true; resolved: string } | { ok: false; code: string } {
+  try {
+    return { ok: true, resolved: fs.realpathSync(target) };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN';
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      return { ok: false, code };
+    }
+  }
+
+  let hops = 0;
+  let pending = path.resolve(target);
+  while (hops <= 40) {
+    const parsed = path.parse(pending);
+    const segments = pending
+      .slice(parsed.root.length)
+      .split(path.sep)
+      .filter((s) => s.length > 0);
+    let current = parsed.root;
+    let restarted = false;
+
+    for (let i = 0; i < segments.length; i++) {
+      const next = path.join(current, segments[i]!);
+      let lst: fs.Stats;
+      try {
+        lst = fs.lstatSync(next);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN';
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          return { ok: true, resolved: path.join(current, ...segments.slice(i)) };
+        }
+        return { ok: false, code };
+      }
+
+      if (lst.isSymbolicLink()) {
+        hops++;
+        if (hops > 40) return { ok: false, code: 'ELOOP' };
+        let linkTarget: string;
+        try {
+          linkTarget = fs.readlinkSync(next);
+        } catch (err) {
+          return { ok: false, code: (err as NodeJS.ErrnoException).code ?? 'UNKNOWN' };
+        }
+        const resolvedLink = path.resolve(path.dirname(next), linkTarget);
+        pending = path.join(resolvedLink, ...segments.slice(i + 1));
+        restarted = true;
+        break;
+      }
+
+      try {
+        current = fs.realpathSync(next);
+      } catch (err) {
+        return { ok: false, code: (err as NodeJS.ErrnoException).code ?? 'UNKNOWN' };
+      }
+    }
+
+    if (!restarted) return { ok: true, resolved: current };
+  }
+  return { ok: false, code: 'ELOOP' };
+}
+
+export type ContainmentResult = { ok: true } | { ok: false; reason: string };
+
+/**
+ * Verify that `abs` (already validated lexically inside `root`) does not traverse any
+ * symlink—leaf, intermediate directory, or dangling—whose target escapes `root`.
+ */
+export function checkRootContainment(root: string, abs: string): ContainmentResult {
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    realRoot = root;
+  }
+
+  const rel = path.relative(root, abs);
+  if (rel === '') return { ok: true };
+
+  const segments = rel.split(path.sep).filter((s) => s.length > 0 && s !== '.');
+  let cur = root;
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    let lst: fs.Stats;
+    try {
+      lst = fs.lstatSync(cur);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN';
+      if (code === 'ENOENT' || code === 'ENOTDIR') return { ok: true };
+      return { ok: false, reason: `unreadable: ${code}` };
+    }
+
+    if (lst.isSymbolicLink()) {
+      const resolved = resolvePossiblyDangling(abs);
+      if (!resolved.ok) {
+        return { ok: false, reason: `unreadable: ${resolved.code}` };
+      }
+      const r = path.relative(realRoot, resolved.resolved);
+      if (r !== '' && (r === '..' || r.startsWith(`..${path.sep}`) || path.isAbsolute(r))) {
+        return { ok: false, reason: 'symlink points outside root' };
+      }
+      return { ok: true };
+    }
+  }
+
+  return { ok: true };
 }

@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import readline from 'node:readline';
 import { globToRegExp } from '../glob.js';
-import { resolveInRoot, toPosixRel } from '../paths.js';
+import { checkRootContainment, resolveInRoot, toPosixRel } from '../paths.js';
 import type {
   CheckContext,
   CheckResult,
@@ -44,6 +44,11 @@ export async function runCountDirCheck(
   const abs = resolveInRoot(ctx.root, c.dir);
   const glob = c.glob ?? '**/*';
   const noun = 'files';
+
+  const containment = checkRootContainment(ctx.root, abs);
+  if (!containment.ok) {
+    return makeResult('UNVERIFIED', '', containment.reason, started, ctx);
+  }
 
   let exists = true;
   try {
@@ -101,10 +106,16 @@ export async function runCountFileCheck(
   const abs = resolveInRoot(ctx.root, c.file);
   const noun = c.unit === 'csv-rows' ? 'csv rows' : c.unit === 'jsonl' ? 'jsonl records' : 'lines';
 
+  const containment = checkRootContainment(ctx.root, abs);
+  if (!containment.ok) {
+    return makeResult('UNVERIFIED', '', containment.reason, started, ctx);
+  }
+
   let exists = true;
   try {
     const stat = await fs.stat(abs);
     if (stat.isDirectory()) return makeResult('FAIL', '', 'is a directory', started, ctx);
+    if (!stat.isFile()) return makeResult('UNVERIFIED', '', 'not a regular file', started, ctx);
   } catch (err) {
     const code = ioCode(err);
     if (code === 'ENOENT' || code === 'ENOTDIR') exists = false;

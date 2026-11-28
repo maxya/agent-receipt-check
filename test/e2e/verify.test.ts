@@ -330,3 +330,80 @@ test('no absolute temp path leaks into the receipt or stdout, even from failing 
     repo.cleanup();
   }
 });
+
+test('--claim -h never bypasses verification with exit 0, and --claim=-h records the claim', async () => {
+  const repo = await makeTempRepo();
+  try {
+    repo.write('x.txt', 'x');
+    repo.commitAll('base');
+    writeCriteria(repo, {
+      version: 1,
+      criteria: [{ id: 'missing-file', type: 'file', path: 'nope.txt' }],
+    });
+    await lock(repo);
+
+    const ambigShort = await verify(repo, ['--claim', '-h']);
+    assert.equal(ambigShort.code, 1);
+
+    const ambigLong = await verify(repo, ['--claim', '--help']);
+    assert.equal(ambigLong.code, 1);
+
+    const explicitClaim = await verify(repo, ['--claim=-h', '--json']);
+    assert.equal(explicitClaim.code, 2, explicitClaim.stderr);
+    const parsed = JSON.parse(explicitClaim.stdout) as { claim: string; verdict: string };
+    assert.equal(parsed.claim, '-h');
+    assert.equal(parsed.verdict, 'FAILED');
+
+    const realHelp = await verify(repo, ['--help']);
+    assert.equal(realHelp.code, 0);
+    assert.match(realHelp.stdout, /agent-receipt-check verify/);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('LOCK-IGNORED warns prominently before criteria when lock is for another criteria file', async () => {
+  const repo = await makeTempRepo();
+  try {
+    repo.write('x.txt', 'x');
+    repo.write('a.criteria.json', JSON.stringify(FILE_PASS));
+    repo.write('b.criteria.json', JSON.stringify(FILE_PASS));
+    repo.commitAll('base');
+
+    const lockedA = await runCli(['lock', '--criteria', 'a.criteria.json'], {
+      cwd: repo.dir,
+      env: repo.env,
+    });
+    assert.equal(lockedA.code, 0, lockedA.stderr);
+
+    const verifiedB = await verify(repo, ['--criteria', 'b.criteria.json']);
+    assert.equal(verifiedB.code, 0, verifiedB.stderr);
+    assert.match(verifiedB.stdout, /^! LOCK-IGNORED a lock exists for a\.criteria\.json/m);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('receipt write failure still prints the verdict and exits 1; CLI subcommand errors exit 1', async () => {
+  const repo = await passingRepo();
+  try {
+    const badOut = await verify(repo, ['--out', 'x.txt/sub.json']);
+    assert.equal(badOut.code, 1);
+    assert.match(badOut.stdout, /^VERIFIED — 1\/1 criteria passed$/m);
+    assert.match(badOut.stderr, /^error: could not write receipt: (EEXIST|ENOTDIR|EACCES)$/m);
+
+    const noSub = await runCli(['receipt'], { cwd: repo.dir, env: repo.env });
+    assert.equal(noSub.code, 1);
+    assert.match(noSub.stdout, /receipt show/);
+
+    const badSub = await runCli(['receipt', 'bogus'], { cwd: repo.dir, env: repo.env });
+    assert.equal(badSub.code, 1);
+    assert.match(badSub.stderr, /unknown receipt command 'bogus'/);
+
+    const extraPos = await runCli(['verify', 'extra'], { cwd: repo.dir, env: repo.env });
+    assert.equal(extraPos.code, 1);
+    assert.match(extraPos.stderr, /unexpected argument 'extra'/i);
+  } finally {
+    repo.cleanup();
+  }
+});

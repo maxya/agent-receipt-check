@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { lsTreeType } from '../git.js';
 import { globToRegExp, isGlob } from '../glob.js';
-import { resolveInRoot } from '../paths.js';
+import { resolveInRoot, toPosixRel } from '../paths.js';
 import type { CheckContext, CheckResult, DiffCriterion } from '../types.js';
 import { makeResult } from './common.js';
 
@@ -28,15 +29,25 @@ export async function matchedPaths(
   changed: Set<string>,
 ): Promise<string[]> {
   const sorted = [...changed].sort();
-  if (isGlob(pattern)) {
-    const re = globToRegExp(pattern.replace(/\/+$/, ''));
+  const slashPattern = pattern.replace(/\\/g, '/');
+  if (isGlob(slashPattern)) {
+    const normGlob = path.posix
+      .normalize(slashPattern)
+      .replace(/^(?:\.\/)+/, '')
+      .replace(/\/+$/, '');
+    const re = globToRegExp(normGlob === '.' || normGlob === '' ? '**/*' : normGlob);
     return sorted.filter((p) => re.test(p));
   }
-  if (await isDirectoryPath(root, baseSha, pattern)) {
-    const prefix = `${pattern.replace(/\/+$/, '')}/`;
+  const trailingSlash = slashPattern.endsWith('/');
+  const norm = toPosixRel(root, resolveInRoot(root, slashPattern));
+  if (norm === '') {
+    return sorted;
+  }
+  if (trailingSlash || (await isDirectoryPath(root, baseSha, norm))) {
+    const prefix = `${norm}/`;
     return sorted.filter((p) => p.startsWith(prefix));
   }
-  return sorted.filter((p) => p === pattern);
+  return sorted.filter((p) => p === norm);
 }
 
 function listEvidence(paths: string[]): string {

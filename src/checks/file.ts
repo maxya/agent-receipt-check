@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
-import { resolveInRoot, safeRealpath } from '../paths.js';
+import { checkRootContainment, resolveInRoot } from '../paths.js';
 import type { CheckContext, CheckResult, FileCriterion, StrOrList } from '../types.js';
 import { makeResult } from './common.js';
 
@@ -32,6 +32,11 @@ export async function runFileCheck(c: FileCriterion, ctx: CheckContext): Promise
   const abs = resolveInRoot(ctx.root, c.path);
   const shouldExist = c.exists ?? true;
 
+  const containment = checkRootContainment(ctx.root, abs);
+  if (!containment.ok) {
+    return makeResult('UNVERIFIED', '', containment.reason, started, ctx);
+  }
+
   let stat: Awaited<ReturnType<typeof fs.stat>>;
   try {
     stat = await fs.stat(abs);
@@ -52,21 +57,8 @@ export async function runFileCheck(c: FileCriterion, ctx: CheckContext): Promise
   if (stat.isDirectory()) {
     return makeResult('FAIL', '', 'is a directory, expected a file', started, ctx);
   }
-
-  // A symlink whose target leaves root cannot be checked honestly.
-  try {
-    const link = await fs.lstat(abs);
-    if (link.isSymbolicLink()) {
-      const real = safeRealpath(ctx.root, abs);
-      if (!real.ok) {
-        if (real.escape) {
-          return makeResult('UNVERIFIED', '', 'symlink points outside root', started, ctx);
-        }
-        return makeResult('UNVERIFIED', '', `unreadable: ${real.error ?? 'UNKNOWN'}`, started, ctx);
-      }
-    }
-  } catch (err) {
-    return makeResult('UNVERIFIED', '', `unreadable: ${ioCode(err)}`, started, ctx);
+  if (!stat.isFile()) {
+    return makeResult('UNVERIFIED', '', 'not a regular file', started, ctx);
   }
 
   const wantsContains = c.contains !== undefined || c.notContains !== undefined;

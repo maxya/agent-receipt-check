@@ -1,4 +1,4 @@
-import { seal, sha256Hex } from '../canonical.js';
+import { seal } from '../canonical.js';
 import { redact, redactUrl, scrubPaths } from '../redact.js';
 import type {
   BaseInfo,
@@ -62,7 +62,7 @@ function redactSpecValue(
 ): unknown {
   if (typeof value === 'string') {
     const cleaned = /^[a-z][a-z0-9+.-]*:\/\//i.test(value)
-      ? redactUrl(value)
+      ? redactUrl(value, secrets)
       : redact(value, secrets);
     return scrubPaths(cleaned, root);
   }
@@ -165,8 +165,4 @@ export function buildReceipt(input: BuildReceiptInput): Receipt {
   };
 
   return seal(raw as unknown as Record<string, unknown>) as unknown as Receipt;
-}
-
-export function criteriaDigest(bytes: Buffer): string {
-  return sha256Hex(bytes);
 }

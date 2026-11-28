@@ -44,8 +44,10 @@ export async function runLock(opts: LockOptions, cwd: string): Promise<number> {
 
   const existing = await readLock(root);
   if (existing.ok) {
+    const scope =
+      existing.lock.criteriaPath === criteriaPath ? '' : ` for ${existing.lock.criteriaPath}`;
     process.stdout.write(
-      `replaced previous lock (base ${existing.lock.baseSha.slice(0, 7)}, criteria ${existing.lock.criteriaSha256.slice(0, 12)})\n`,
+      `replaced previous lock${scope} (base ${existing.lock.baseSha.slice(0, 7)}, criteria ${existing.lock.criteriaSha256.slice(0, 12)})\n`,
     );
   } else if (!existing.missing) {
     process.stdout.write('replaced previous lock\n');

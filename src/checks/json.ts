@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { canonicalize } from '../canonical.js';
-import { resolveInRoot } from '../paths.js';
+import { checkRootContainment, resolveInRoot } from '../paths.js';
 import type { CheckContext, CheckResult, JsonCriterion, Range } from '../types.js';
 import { makeResult } from './common.js';
 
@@ -96,10 +96,16 @@ export async function runJsonCheck(c: JsonCriterion, ctx: CheckContext): Promise
   const abs = resolveInRoot(ctx.root, c.file);
   const label = c.pointer === '' ? '(root)' : c.pointer;
 
+  const containment = checkRootContainment(ctx.root, abs);
+  if (!containment.ok) {
+    return makeResult('UNVERIFIED', '', containment.reason, started, ctx);
+  }
+
   let size: number;
   try {
     const stat = await fs.stat(abs);
     if (stat.isDirectory()) return makeResult('FAIL', '', 'is a directory', started, ctx);
+    if (!stat.isFile()) return makeResult('UNVERIFIED', '', 'not a regular file', started, ctx);
     size = stat.size;
   } catch (err) {
     const code = ioCode(err);

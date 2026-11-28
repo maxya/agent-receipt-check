@@ -75,3 +75,63 @@ test('SIGINT kills the running test command process group (no orphan)', async (t
     repo.cleanup();
   }
 });
+
+test('SIGINT escalates to SIGKILL when a test command traps SIGTERM', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('POSIX process groups only');
+    return;
+  }
+  const repo = await makeTempRepo();
+  try {
+    repo.write('x.txt', 'x');
+    repo.commitAll('base');
+    repo.write(
+      'receipt.criteria.json',
+      JSON.stringify({
+        version: 1,
+        criteria: [
+          {
+            id: 'trap-term',
+            type: 'test',
+            command:
+              'node -e "process.on(\'SIGTERM\', () => {}); require(\'node:fs\').writeFileSync(\'pid2.txt\', String(process.pid)); setTimeout(()=>{}, 60000)"',
+            timeoutMs: 120_000,
+          },
+        ],
+      }),
+    );
+    const locked = await runCli(['lock'], { cwd: repo.dir, env: repo.env });
+    assert.equal(locked.code, 0, locked.stderr);
+
+    let cli: ChildProcess | null = null;
+    const pending = runCli(['verify'], {
+      cwd: repo.dir,
+      env: repo.env,
+      onSpawn: (child) => {
+        cli = child;
+      },
+    });
+
+    const pidFile = path.join(repo.dir, 'pid2.txt');
+    const appeared = await waitFor(() => fs.existsSync(pidFile), 20_000);
+    assert.ok(appeared, 'the nested SIGTERM-trapping command never started');
+    const nestedPid = Number(fs.readFileSync(pidFile, 'utf8'));
+
+    assert.notEqual(cli, null);
+    (cli as unknown as ChildProcess).kill('SIGINT');
+    const result = await pending;
+    assert.equal(result.code, 130, result.stderr);
+
+    const gone = await waitFor(() => {
+      try {
+        process.kill(nestedPid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 3_000);
+    assert.equal(gone, true, `SIGTERM-trapping process ${nestedPid} survived SIGINT`);
+  } finally {
+    repo.cleanup();
+  }
+});

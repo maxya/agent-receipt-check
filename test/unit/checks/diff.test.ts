@@ -138,3 +138,37 @@ test('diff: globs match changed paths', async () => {
     repo.cleanup();
   }
 });
+
+test('diff: normalises ./ prefixes, duplicate slashes, backslashes, and root "."', async () => {
+  const repo = await makeTempRepo();
+  try {
+    repo.write('test/a.mjs', 'a');
+    repo.write('src/routes.ts', 'r');
+    repo.commitAll('base');
+    const base = repo.git(['rev-parse', 'HEAD']).trim();
+    repo.write('test/a.mjs', 'tampered');
+    repo.write('src/routes.ts', 'updated');
+
+    const dotSlashDir = await checkWithRepo(repo, base, { path: './test/', changed: false });
+    assert.equal(dotSlashDir.verdict, 'FAIL');
+    assert.match(dotSlashDir.evidence, /test\/a\.mjs/);
+
+    const dotSlashFile = await checkWithRepo(repo, base, { path: './src/routes.ts', changed: true });
+    assert.equal(dotSlashFile.verdict, 'PASS');
+
+    const dupSlash = await checkWithRepo(repo, base, { path: 'test//a.mjs', changed: false });
+    assert.equal(dupSlash.verdict, 'FAIL');
+
+    const backslash = await checkWithRepo(repo, base, { path: 'test\\a.mjs', changed: false });
+    assert.equal(backslash.verdict, 'FAIL');
+
+    const dotRoot = await checkWithRepo(repo, base, { path: '.', changed: false });
+    assert.equal(dotRoot.verdict, 'FAIL');
+    assert.match(dotRoot.evidence, /src\/routes\.ts/);
+
+    const dotSlashGlob = await checkWithRepo(repo, base, { path: './**/*.ts', changed: true });
+    assert.equal(dotSlashGlob.verdict, 'PASS');
+  } finally {
+    repo.cleanup();
+  }
+});

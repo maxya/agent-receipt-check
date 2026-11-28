@@ -38,20 +38,20 @@ async function dispatch(argv: string[]): Promise<number> {
   }
 
   if (first === 'lock') {
-    if (argv.includes('--help') || argv.includes('-h')) {
+    const options = parseLockArgs(argv.slice(1));
+    if (options.help) {
       print(lockHelp());
       return 0;
     }
-    const options = parseLockArgs(argv.slice(1));
     return await runLock(options, process.cwd());
   }
 
   if (first === 'verify') {
-    if (argv.includes('--help') || argv.includes('-h')) {
+    const options = parseVerifyArgs(argv.slice(1));
+    if (options.help) {
       print(verifyHelp());
       return 0;
     }
-    const options = parseVerifyArgs(argv.slice(1));
     return await runVerify(options, process.cwd());
   }
 
@@ -65,12 +65,12 @@ async function dispatch(argv: string[]): Promise<number> {
       printErr(`error: unknown receipt command '${rest[0]}'\n${receiptHelp()}`);
       return 1;
     }
-    if (rest.includes('--help') || rest.includes('-h')) {
+    const options = parseShowArgs(rest.slice(1));
+    if (options.help) {
       print(receiptHelp());
       return 0;
     }
-    const options = parseShowArgs(rest.slice(1));
-    return await runShow(options);
+    return await runShow(options, process.cwd());
   }
 
   printErr(`error: unknown command '${first}'\n${USAGE_HINT}`);
