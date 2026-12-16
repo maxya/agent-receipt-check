@@ -301,6 +301,12 @@ test('no absolute temp path leaks into the receipt or stdout, even from failing 
   const repo = await makeTempRepo();
   try {
     repo.write('test/fail.test.mjs', "import test from 'node:test';\ntest('fails', () => { throw new Error('boom'); });\n");
+    repo.write('test/run-failing.mjs', [
+      "import { spawnSync } from 'node:child_process';",
+      "const run = spawnSync(process.execPath, ['--test', '--test-reporter=tap', 'test/fail.test.mjs'], { stdio: 'inherit' });",
+      "console.error(new URL('./fail.test.mjs', import.meta.url).href);",
+      "process.exitCode = run.status ?? 1;",
+    ].join('\n'));
     repo.commitAll('base');
     writeCriteria(repo, {
       version: 1,
@@ -308,8 +314,7 @@ test('no absolute temp path leaks into the receipt or stdout, even from failing 
         {
           id: 'suite',
           type: 'test',
-          command:
-            'node --test --test-reporter=tap "test/*.test.mjs"; echo "at $PWD/test/fail.test.mjs"; exit 1',
+          command: 'node test/run-failing.mjs',
           expect: { exit: 0 },
         },
       ],
