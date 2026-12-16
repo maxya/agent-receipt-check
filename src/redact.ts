@@ -143,12 +143,8 @@ export interface ScrubPathsOptions {
 }
 
 function toFileUrlForm(p: string, platform: NodeJS.Platform): string | null {
-  if (platform === 'win32' && /^[A-Za-z]:[\\/]/.test(p)) {
-    const norm = p.replace(/\\/g, '/').replace(/\/+$/, '');
-    return `file:///${encodeURI(norm)}`;
-  }
   try {
-    return pathToFileURL(p).href.replace(/\/+$/, '');
+    return pathToFileURL(p, { windows: platform === 'win32' }).href.replace(/\/+$/, '');
   } catch {
     return null;
   }

@@ -82,7 +82,7 @@ export function renderHumanReport(input: HumanReportInput): string {
   }
 
   if (input.receiptPath !== null) {
-    const rel = path.relative(input.cwd, input.receiptPath) || '.';
+    const rel = path.relative(input.cwd, input.receiptPath).split(path.sep).join('/') || '.';
     lines.push(`receipt ${rel}`);
     lines.push(`receipt sha256 ${receipt.sha256}`);
   }

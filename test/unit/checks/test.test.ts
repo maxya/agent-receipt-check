@@ -91,12 +91,12 @@ test('test: FAIL when stderrContains is missing', async () => {
   }
 });
 
-test('test: a missing command is UNVERIFIED (exit 127)', async () => {
+test('test: a missing command is UNVERIFIED', async () => {
   const dir = await makeTempDir();
   try {
     const r = await check({ command: 'definitely-not-a-cmd-xyz' }, dir.dir);
     assert.equal(r.verdict, 'UNVERIFIED');
-    assert.equal(r.reason, 'command not found (exit 127)');
+    assert.match(r.reason, /^command not found \((?:exit 127|cmd\.exe)\)$/);
   } finally {
     dir.cleanup();
   }
