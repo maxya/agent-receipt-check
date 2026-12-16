@@ -74,6 +74,19 @@ export async function runTestCheck(c: TestCriterion, ctx: CheckContext): Promise
   if (run.code === 127 || (process.platform === 'win32' && run.code === 9009)) {
     return makeResult('UNVERIFIED', evidence, 'command not found (exit 127)', started, ctx, opts);
   }
+  // cmd.exe can return 1 rather than 9009 when the shell cannot find a simple command.
+  // Do not reinterpret a real executable's generic exit 1 or a compound shell command.
+  const simpleCommand = c.command.trim();
+  if (
+    process.platform === 'win32' &&
+    run.code === 1 &&
+    stdout.trim() === '' &&
+    /^[\w.-]+$/.test(simpleCommand) &&
+    stderr.replace(/\r\n/g, '\n').trim() ===
+      `'${simpleCommand}' is not recognized as an internal or external command,\noperable program or batch file.`
+  ) {
+    return makeResult('UNVERIFIED', evidence, 'command not found (cmd.exe)', started, ctx, opts);
+  }
   if (run.signal !== null) {
     return makeResult('FAIL', evidence, `terminated by ${run.signal}`, started, ctx, opts);
   }
